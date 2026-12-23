@@ -73,4 +73,9 @@ test_that("split conformal intervals", {
     required_pkgs(lm_int, infra = FALSE),
     required_pkgs(lm_int$wflow, infra = FALSE)
   )
+
+  small_int <- int_conformal_split(wflow, sim_cal[1:10, ])
+  inf_bounds <- predict(small_int, sim_new, level = 0.95)
+  expect_equal(inf_bounds$.pred_lower, rep(-Inf, nrow(sim_new)))
+  expect_equal(inf_bounds$.pred_upper, rep(Inf, nrow(sim_new)))
 })

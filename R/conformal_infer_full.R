@@ -163,6 +163,16 @@ predict.int_conformal_full <- function(object, new_data, level = 0.95, ...) {
   check_data(new_data, object$wflow)
   rlang::check_dots_empty()
 
+  n_train <- nrow(object$training)
+  if (conformal_quantile_ind(n_train, level) > n_train) {
+    return(
+      dplyr::tibble(
+        .pred_lower = rep(-Inf, nrow(new_data)),
+        .pred_upper = rep(Inf, nrow(new_data))
+      )
+    )
+  }
+
   new_pred <- setup_new_data(object, new_data, object$control$var_multiplier)
 
   # ------------------------------------------------------------------------------
@@ -326,12 +336,21 @@ trial_fit <- function(trial, trial_data, wflow, level) {
     dplyr::mutate(
       .abs_resid = abs(!!rlang::sym(y_name) - .pred)
     )
-  # Quantiles of original training set (abs) residuals
-  quant_val <- stats::quantile(tmp_res$.abs_resid[-1], prob = level)
+  # Order statistic of original training set (abs) residuals (Lei et al., 2018)
+  n <- nrow(trial_data) - 1L
+  q_ind <- conformal_quantile_ind(n, level)
+  if (q_ind > n) {
+    quant_val <- Inf
+  } else if (q_ind < 1L) {
+    quant_val <- -Inf
+  } else {
+    train_resid <- tmp_res$.abs_resid[-nrow(trial_data)]
+    quant_val <- sort(train_resid, partial = q_ind)[q_ind]
+  }
 
   res <-
     dplyr::tibble(
-      quantile = unname(quant_val),
+      quantile = quant_val,
       trial = trial,
       .abs_resid = tmp_res$.abs_resid[nrow(trial_data)]
     )

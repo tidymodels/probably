@@ -138,9 +138,8 @@ predict.int_conformal_quantile <- function(object, new_data, ...) {
   new_pred <- predict(object$wflow, new_data)
   quant_pred <- quant_predict(object$quant, new_data, object$level)
 
-  alpha <- (1 - object$level)
-  q_ind <- ceiling((1 - alpha) * (object$n + 1))
-  q_val <- object$resid[q_ind]
+  q_ind <- conformal_quantile_ind(object$n, object$level)
+  q_val <- conformal_sorted_val(object$resid, q_ind)
 
   quant_pred$.pred_lower <- quant_pred$.pred_lower - q_val
   quant_pred$.pred_upper <- quant_pred$.pred_upper + q_val
