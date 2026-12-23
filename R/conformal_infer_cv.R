@@ -87,14 +87,7 @@ int_conformal_cv.resample_results <- function(object, ...) {
   check_resampling(object)
   check_extras(object)
 
-  model_list <- .get_fitted_workflows(object)
-
-  y_name <- tune::.get_tune_outcome_names(object)
-  resids <-
-    tune::collect_predictions(object, summarize = TRUE) |>
-    dplyr::mutate(.abs_resid = abs(.pred - !!rlang::sym(y_name)))
-
-  new_infer_cv(model_list, resids$.abs_resid)
+  .extract_cv_components(object)
 }
 
 #' @export
@@ -104,41 +97,39 @@ int_conformal_cv.tune_results <- function(object, parameters, ...) {
   check_parameters(object, parameters)
   check_extras(object)
 
-  model_list <- .get_fitted_workflows(object, parameters)
-  y_name <- tune::.get_tune_outcome_names(object)
-
-  resids <-
-    tune::collect_predictions(
-      object,
-      parameters = parameters,
-      summarize = TRUE
-    ) |>
-    dplyr::mutate(.abs_resid = abs(.pred - !!rlang::sym(y_name)))
-
-  new_infer_cv(model_list, resids$.abs_resid)
+  .extract_cv_components(object, parameters = parameters)
 }
 
 #' @export
 #' @rdname predict.int_conformal_full
 predict.int_conformal_cv <- function(object, new_data, level = 0.95, ...) {
-  mean_pred <-
-    purrr::map_dfr(
-      object$models,
-      ~ predict(.x, new_data) |> parsnip::add_rowindex()
-    ) |>
-    dplyr::group_by(.row) |>
-    dplyr::summarize(estimate = mean(.pred, na.rm = TRUE), .groups = "drop") |>
-    purrr::pluck("estimate")
-  lower <-
-    purrr::map_dbl(
-      as.list(seq_along(mean_pred)),
-      ~ .get_lower_cv_bound(mean_pred[.x], object$abs_resid, level = level)
+  if (is.null(object$fold)) {
+    cli::cli_abort(
+      c(
+        "This {.cls int_conformal_cv} object was created with an older version of {.pkg probably} and lacks fold mappings.",
+        "i" = "Refit it with {.fn int_conformal_cv} to compute CV+ intervals."
+      )
     )
-  upper <-
-    purrr::map_dbl(
-      as.list(seq_along(mean_pred)),
-      ~ .get_upper_cv_bound(mean_pred[.x], object$abs_resid, level = level)
+  }
+
+  model_preds <- map(
+    object$models,
+    ~ predict(.x, new_data)$.pred
+  )
+  pred_mat <- do.call(cbind, model_preds)
+  mean_pred <- rowMeans(pred_mat, na.rm = TRUE)
+
+  bounds <- purrr::map(
+    seq_len(nrow(pred_mat)),
+    ~ .get_cv_bounds(
+      pred_mat[.x, object$fold],
+      object$abs_resid,
+      level = level
     )
+  )
+  lower <- purrr::map_dbl(bounds, 1)
+  upper <- purrr::map_dbl(bounds, 2)
+
   dplyr::tibble(.pred_lower = lower, .pred = mean_pred, .pred_upper = upper)
 }
 
@@ -176,7 +167,7 @@ required_pkgs.int_conformal_cv <- function(x, infra = TRUE, ...) {
 # ------------------------------------------------------------------------------
 # helpers
 
-new_infer_cv <- function(models, resid) {
+new_infer_cv <- function(models, resid, fold = NULL) {
   if (!is.numeric(resid)) {
     cli::cli_abort("Absolute residuals should be numeric.")
   }
@@ -188,30 +179,75 @@ new_infer_cv <- function(models, resid) {
   if (!is.list(models)) {
     cli::cli_abort("The model list should be... a list.")
   }
-  is_wflow <- purrr::map_lgl(models, workflows::is_trained_workflow)
+
+  res <- list(
+    models = models,
+    abs_resid = resid[!na_resid],
+    fold = if (!is.null(fold)) fold[!na_resid]
+  )
+  class(res) <- c("conformal_reg_cv", "int_conformal_cv")
+  res
+}
+
+.is_trained_workflow <- function(x) {
+  inherits(x, "workflow") && workflows::is_trained_workflow(x)
+}
+
+.get_cv_bounds <- function(pred, resid, level = 0.95) {
+  valid <- !is.na(pred) & !is.na(resid)
+  pred <- pred[valid]
+  resid <- resid[valid]
+  n <- length(resid)
+  if (n == 0L) {
+    return(c(NA_real_, NA_real_))
+  }
+  q_up <- conformal_quantile_ind(n, level)
+  if (q_up > n) {
+    return(c(-Inf, Inf))
+  }
+  if (q_up < 1L) {
+    return(c(Inf, -Inf))
+  }
+  q_lo <- n + 1L - q_up
+  lower <- sort(pred - resid, partial = q_lo)[q_lo]
+  upper <- sort(pred + resid, partial = q_up)[q_up]
+  c(lower, upper)
+}
+
+.extract_cv_components <- function(object, parameters = NULL) {
+  id_cols <- grep("^id", names(object), value = TRUE)
+  model_tbl <- .get_fitted_workflows(object, parameters)
+
+  is_wflow <- purrr::map_lgl(model_tbl$.extracts, .is_trained_workflow)
   if (all(!is_wflow)) {
     cli::cli_abort(
       "The {.arg .extracts} argument does not contain fitted workflows."
     )
   }
   if (any(!is_wflow)) {
-    models <- models[is_wflow]
+    model_tbl <- model_tbl[is_wflow, ]
   }
+  model_tbl$.model_id <- seq_len(nrow(model_tbl))
 
-  res <- list(
-    models = models,
-    abs_resid = resid[!na_resid]
-  )
-  class(res) <- c("conformal_reg_cv", "int_conformal_cv")
-  res
-}
+  y_name <- tune::.get_tune_outcome_names(object)
+  preds <- if (is.null(parameters)) {
+    tune::collect_predictions(object, summarize = FALSE)
+  } else {
+    tune::collect_predictions(
+      object,
+      parameters = parameters,
+      summarize = FALSE
+    )
+  }
+  resids <-
+    preds |>
+    dplyr::inner_join(
+      dplyr::select(model_tbl, dplyr::all_of(c(id_cols, ".model_id"))),
+      by = id_cols
+    ) |>
+    dplyr::mutate(.abs_resid = abs(.pred - !!rlang::sym(y_name)))
 
-.get_lower_cv_bound <- function(pred, resid, level = 0.95) {
-  as.vector(stats::quantile(pred - resid, probs = 1 - level))
-}
-
-.get_upper_cv_bound <- function(pred, resid, level = 0.95) {
-  as.vector(stats::quantile(pred + resid, probs = level))
+  new_infer_cv(model_tbl$.extracts, resids$.abs_resid, fold = resids$.model_id)
 }
 
 .get_pre_type <- function(x) {
@@ -229,16 +265,25 @@ new_infer_cv <- function(models, resid) {
 }
 
 .get_fitted_workflows <- function(x, prm = NULL) {
+  id_cols <- grep("^id", names(x), value = TRUE)
   if (is.null(prm)) {
-    res <- purrr::map(x$.extracts, ~ .x$.extracts[[1]])
+    res <-
+      x |>
+      dplyr::select(dplyr::all_of(id_cols), .extracts) |>
+      dplyr::mutate(
+        .extracts = purrr::map(
+          .extracts,
+          ~ if (is.null(.x)) NULL else .x$.extracts[[1]]
+        )
+      )
   } else {
     by_vars <- names(prm)
     res <-
       x |>
-      dplyr::select(.extracts) |>
+      dplyr::select(dplyr::all_of(id_cols), .extracts) |>
       tidyr::unnest(.extracts) |>
       dplyr::inner_join(prm, by = by_vars) |>
-      purrr::pluck(".extracts")
+      dplyr::select(dplyr::all_of(id_cols), .extracts)
   }
   res
 }

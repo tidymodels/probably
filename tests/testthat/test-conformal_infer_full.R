@@ -203,3 +203,49 @@ test_that("conformal control", {
     control_conformal_full(method = "rock-paper-scissors")
   )
 })
+
+test_that("int_conformal_full() matches Lei et al. (2018) order statistic", {
+  skip_if_not_installed("workflows")
+  skip_if_not_installed("parsnip")
+
+  set.seed(208)
+  n <- 30
+  train_dat <- data.frame(x = stats::runif(n))
+  train_dat$y <- 2 * train_dat$x + stats::rnorm(n)
+  new_dat <- data.frame(x = c(0.25, 0.75))
+
+  wf <- workflows::fit(
+    workflows::workflow(y ~ x, parsnip::linear_reg()),
+    train_dat
+  )
+  cf_obj <- int_conformal_full(
+    wf,
+    train_dat,
+    control = control_conformal_full(method = "iterative", seed = 1)
+  )
+
+  level <- 0.95
+  got <- predict(cf_obj, new_dat, level = level)
+  q_ind <- ceiling(level * (n + 1))
+
+  expected <- purrr::map_dfr(seq_len(nrow(new_dat)), function(i) {
+    pt <- new_dat[i, , drop = FALSE]
+    p0 <- predict(wf, pt)$.pred
+    diff_fn <- function(y_trial) {
+      aug <- rbind(train_dat, data.frame(x = pt$x, y = y_trial))
+      m <- stats::lm(y ~ x, data = aug)
+      r <- abs(aug$y - stats::predict(m, aug))
+      r[n + 1] - sort(r[-(n + 1)])[q_ind]
+    }
+    lo <- stats::uniroot(diff_fn, c(p0 - 10, p0), extendInt = "downX")$root
+    hi <- stats::uniroot(diff_fn, c(p0, p0 + 10), extendInt = "upX")$root
+    dplyr::tibble(.pred_lower = lo, .pred_upper = hi)
+  })
+
+  expect_equal(got, expected, tolerance = 1e-4)
+
+  # Too small for 99% interval: ceiling(0.99 * 31) = 31 > 30 -> +/- Inf
+  inf_bounds <- predict(cf_obj, new_dat, level = 0.99)
+  expect_equal(inf_bounds$.pred_lower, rep(-Inf, nrow(new_dat)))
+  expect_equal(inf_bounds$.pred_upper, rep(Inf, nrow(new_dat)))
+})

@@ -124,13 +124,27 @@ predict.int_conformal_split <- function(object, new_data, level = 0.95, ...) {
 
   new_pred <- predict(object$wflow, new_data)
 
-  alpha <- 1 - level
-  q_ind <- ceiling(level * (object$n + 1))
-  q_val <- object$resid[q_ind]
+  q_ind <- conformal_quantile_ind(object$n, level)
+  q_val <- conformal_sorted_val(object$resid, q_ind)
 
   new_pred$.pred_lower <- new_pred$.pred - q_val
   new_pred$.pred_upper <- new_pred$.pred + q_val
   new_pred
+}
+
+conformal_quantile_ind <- function(n, level) {
+  ceiling(level * (n + 1) - 1e-12)
+}
+
+conformal_sorted_val <- function(sorted_x, ind) {
+  n <- length(sorted_x)
+  if (ind > n) {
+    return(Inf)
+  }
+  if (ind < 1L) {
+    return(-Inf)
+  }
+  sorted_x[ind]
 }
 
 check_data_all <- function(.data, wflow) {

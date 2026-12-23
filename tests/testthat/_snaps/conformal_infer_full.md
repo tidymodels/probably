@@ -85,20 +85,17 @@
     Code
       res_small <- predict(smol_obj, sim_new)
     Condition
-      Warning in `stats::uniroot()`:
-      _NOT_ converged in 2 iterations
+      Warning:
+      Could not finish the search process due to the following error:
+      i no sign change found in 2 iterations
+      Warning:
+      Could not finish the search process due to the following error:
+      i no sign change found in 2 iterations
       Warning in `stats::uniroot()`:
       _NOT_ converged in 2 iterations
       Warning:
-      Search did not converge.
-      Warning:
-      Search did not converge.
-      Warning in `stats::uniroot()`:
-      _NOT_ converged in 2 iterations
-      Warning in `stats::uniroot()`:
-      _NOT_ converged in 2 iterations
-      Warning:
-      Search did not converge.
+      Could not finish the search process due to the following error:
+      i no sign change found in 2 iterations
       Warning:
       Search did not converge.
     Output

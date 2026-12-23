@@ -186,3 +186,99 @@ test_that("group resampling to conformal CV intervals", {
 
   expect_snapshot_warning(int_conformal_cv(group_nnet_rs))
 })
+
+test_that("int_conformal_cv() matches CV+ order statistics on small data", {
+  skip_if_not_installed("rsample")
+  skip_if_not_installed("tune")
+  skip_if_not_installed("workflows")
+  skip_if_not_installed("parsnip")
+
+  set.seed(208)
+  n <- 20
+  train_dat <- data.frame(x = stats::runif(n))
+  train_dat$y <- 2 * train_dat$x + stats::rnorm(n)
+  new_dat <- data.frame(x = c(0.2, 0.5, 0.8))
+
+  ctrl <- tune::control_resamples(save_pred = TRUE, extract = I)
+  cv <- rsample::vfold_cv(train_dat, v = 5)
+  res <- tune::fit_resamples(
+    workflows::workflow(y ~ x, parsnip::linear_reg()),
+    cv,
+    control = ctrl
+  )
+
+  cv_obj <- int_conformal_cv(res)
+
+  preds <- tune::collect_predictions(res, summarize = FALSE)
+  resids <- abs(preds$y - preds$.pred)
+  models <- stats::setNames(
+    purrr::map(res$.extracts, ~ .x$.extracts[[1]]),
+    res$id
+  )
+
+  for (lvl in c(0.90, 0.95)) {
+    got <- predict(cv_obj, new_dat, level = lvl)
+    q_up <- ceiling(lvl * (n + 1))
+    q_lo <- n + 1 - q_up
+
+    expected <- purrr::map_dfr(seq_len(nrow(new_dat)), function(i) {
+      pt <- new_dat[i, , drop = FALSE]
+      all_mu <- purrr::map_dbl(models, ~ predict(.x, pt)$.pred)
+      mu_i <- unname(all_mu[preds$id])
+      dplyr::tibble(
+        .pred_lower = sort(mu_i - resids)[q_lo],
+        .pred = mean(all_mu),
+        .pred_upper = sort(mu_i + resids)[q_up]
+      )
+    })
+
+    expect_equal(got, expected)
+  }
+
+  # Too small for 99% interval: ceiling(0.99 * 21) = 21 > 20 -> +/- Inf
+  inf_bounds <- predict(cv_obj, new_dat, level = 0.99)
+  expect_equal(inf_bounds$.pred_lower, rep(-Inf, nrow(new_dat)))
+  expect_equal(inf_bounds$.pred_upper, rep(Inf, nrow(new_dat)))
+})
+
+test_that("int_conformal_cv() handles NULL extracts and rejects missing fold mapping", {
+  skip_if_not_installed("rsample")
+  skip_if_not_installed("tune")
+  skip_if_not_installed("workflows")
+  skip_if_not_installed("parsnip")
+
+  set.seed(208)
+  n <- 20
+  train_dat <- data.frame(x = stats::runif(n))
+  train_dat$y <- 2 * train_dat$x + stats::rnorm(n)
+  new_dat <- data.frame(x = c(0.2, 0.5))
+
+  ctrl <- tune::control_resamples(save_pred = TRUE, extract = I)
+  res <- tune::fit_resamples(
+    workflows::workflow(y ~ x, parsnip::linear_reg()),
+    rsample::vfold_cv(train_dat, v = 5),
+    control = ctrl
+  )
+
+  res_failed <- res
+  res_failed$.extracts[1] <- list(NULL)
+  partial_obj <- int_conformal_cv(res_failed)
+  expect_length(partial_obj$models, 4)
+  partial_pred <- predict(partial_obj, new_dat, level = 0.90)
+  expect_equal(nrow(partial_pred), nrow(new_dat))
+  expect_true(all(stats::complete.cases(partial_pred)))
+
+  res_all_failed <- res
+  res_all_failed$.extracts <- vector("list", nrow(res_all_failed))
+  expect_error(
+    int_conformal_cv(res_all_failed),
+    "does not contain fitted workflows"
+  )
+
+  legacy_obj <- int_conformal_cv(res)
+  legacy_obj$fold <- NULL
+  expect_error(
+    predict(legacy_obj, new_dat),
+    "Refit it with"
+  )
+})
