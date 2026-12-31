@@ -1,6 +1,6 @@
 # probably (development version)
 
-* Fixed `cal_apply()` for a single row with a calibrator from `cal_estimate_multinomial(smooth = FALSE)` (#210).
+* `cal_apply()` now works for a single row with a calibrator from `cal_estimate_multinomial(smooth = FALSE)` (@RMKruse, #210).
 
 * Fixed `int_conformal_quantile()` so that it works when dplyr is not attached. An internal call to `select()` was not namespaced (#198).
 
