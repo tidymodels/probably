@@ -27,6 +27,8 @@ apply_multi_predict <- function(object, .data) {
     predict(newdata = .data, type = prob_type)
 
   lvls <- nm_levels(object$levels)
+  # `predict()` on a `multinom()` fit returns a vector for a single row
+  preds <- matrix(preds, ncol = length(lvls))
   colnames(preds) <- lvls
   preds <- dplyr::as_tibble(preds)
 

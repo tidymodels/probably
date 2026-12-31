@@ -11,6 +11,22 @@ test_that("Multinomial apply works - data.frame", {
   expect_equal(sd(pred_bobcat), 0.3264982, tolerance = 0.000001)
 })
 
+test_that("Multinomial apply works - single row", {
+  skip_if_not_installed("nnet")
+
+  sl_multinomial <- cal_estimate_multinomial(
+    species_probs,
+    Species,
+    smooth = FALSE
+  )
+  ap_multinomial <- cal_apply(species_probs, sl_multinomial)
+
+  expect_equal(
+    cal_apply(species_probs[1, ], sl_multinomial),
+    ap_multinomial[1, ]
+  )
+})
+
 test_that("Logistic apply works - tune_results", {
   skip_if_not_installed("modeldata")
 
